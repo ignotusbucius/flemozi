@@ -1,11 +1,13 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
 import 'package:flemozi/caching/queries.dart';
+import 'package:flemozi/components/ui/section_label.dart';
 import 'package:flemozi/components/ui/waypoint.dart';
 import 'package:flemozi/hooks/use_debounced_state.dart';
 import 'package:flemozi/intents/close_window.dart';
 import 'package:flemozi/utils/autopaste.dart';
 import 'package:flemozi/utils/gif_file.dart';
+import 'package:flemozi/utils/recents.dart';
 import 'package:flemozi/models/tenor/response_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -120,6 +122,139 @@ class Gif extends HookConsumerWidget {
         ? (!tenorTrending.hasPageData && !giphyTrending.hasPageData)
         : (!tenorSearch.hasPageData && !giphySearch.hasPageData);
 
+    final recentGifs = useMemoized(() => displayedRecents(recentGifsKey), []);
+    final showRecents = text.value.isEmpty && recentGifs.isNotEmpty;
+
+    Widget buildTile(String gif, bool first) {
+      final image = CachedNetworkImage(
+        imageUrl: gif,
+        fit: BoxFit.contain,
+        placeholder: (context, url) => placeholder,
+      );
+      Future<void> copyGif() async {
+        // getSingleFile re-downloads when the cache entry expired,
+        // which matters for recently used GIFs picked days later.
+        final Uint8List imageFile;
+        try {
+          imageFile = await DefaultCacheManager()
+              .getSingleFile(gif)
+              .then((f) => f.readAsBytes());
+        } catch (_) {
+          return;
+        }
+        await recordRecent(recentGifsKey, gif);
+        // Chromium-based apps (Messenger in Brave, Caprine, Discord)
+        // flatten clipboard image data into a still bitmap. Copying
+        // the GIF as a file (text/uri-list) makes them upload the real
+        // animated .gif instead, just like copying it in a file
+        // manager. ~/Downloads is used so Flatpak browsers can read it.
+        final gifFile = await saveGifForPaste(gif, imageFile);
+        await ClipboardWriter.instance.write([
+          DataWriterItem(suggestedName: basename(gifFile.path))
+            ..add(Formats.fileUri(Uri.file(gifFile.path)))
+        ]);
+        SnackBar snackBar = SnackBar(
+          content: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(width: 35, child: image),
+              const SizedBox(width: 10),
+              const Text("Copied to clipboard!"),
+            ],
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(snackBar);
+          final keys = RawKeyboard.instance.keysPressed;
+          const controls = [
+            LogicalKeyboardKey.control,
+            LogicalKeyboardKey.controlLeft,
+            LogicalKeyboardKey.controlRight,
+          ];
+          if (controls.none((element) => keys.contains(element))) {
+            await pasteAndKeepOpen();
+          }
+        }
+      }
+
+      return CallbackShortcuts(
+        bindings: {
+          LogicalKeySet(LogicalKeyboardKey.escape): () {
+            FocusScope.of(context).requestFocus(searchFocusNode);
+          },
+        },
+        child: HookBuilder(builder: (context) {
+          useEffect(() {
+            focusNode.onKeyEvent = (node, event) {
+              if (event.logicalKey == LogicalKeyboardKey.enter) {
+                copyGif();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            };
+
+            return () {
+              focusNode.onKeyEvent = null;
+            };
+          }, [focusNode]);
+
+          return InkWell(
+            focusNode: first ? focusNode : useFocusNode(),
+            borderRadius: BorderRadius.circular(10),
+            onTap: copyGif,
+            canRequestFocus: true,
+            focusColor: Theme.of(context).colorScheme.secondary,
+            child: Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: image,
+            ),
+          );
+        }),
+      );
+    }
+
+    final waypoint = Waypoint.item(
+      controller: controller,
+      onTouchEdge: () async {
+        if (text.value.isEmpty || searchGifs.isEmpty) {
+          if (giphyTrending.hasNextPage) {
+            await giphyTrending.fetchNext();
+          }
+          if (tenorTrending.hasNextPage) {
+            await tenorTrending.fetchNext();
+          }
+        } else {
+          if (giphySearch.hasNextPage) {
+            await giphySearch.fetchNext();
+          }
+          if (tenorSearch.hasNextPage) {
+            await tenorSearch.fetchNext();
+          }
+        }
+      },
+      child: Stack(
+        children: const [
+          Center(
+            child: SizedBox(
+              height: 50,
+              width: 50,
+              child: CircularProgressIndicator(),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    const gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 200,
+      childAspectRatio: 1,
+      crossAxisSpacing: 10,
+      mainAxisSpacing: 10,
+    );
+
     return Column(
       children: [
         CallbackShortcuts(
@@ -166,135 +301,35 @@ class Gif extends HookConsumerWidget {
           )
         else
           Expanded(
-            child: GridView.builder(
+            child: CustomScrollView(
               controller: controller,
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 200,
-                childAspectRatio: 1,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              itemCount: gifs.length + 1,
-              itemBuilder: (context, index) {
-                if (index == gifs.length) {
-                  return Waypoint.item(
-                    controller: controller,
-                    onTouchEdge: () async {
-                      if (text.value.isEmpty || searchGifs.isEmpty) {
-                        if (giphyTrending.hasNextPage) {
-                          await giphyTrending.fetchNext();
-                        }
-                        if (tenorTrending.hasNextPage) {
-                          await tenorTrending.fetchNext();
-                        }
-                      } else {
-                        if (giphySearch.hasNextPage) {
-                          await giphySearch.fetchNext();
-                        }
-                        if (tenorSearch.hasNextPage) {
-                          await tenorSearch.fetchNext();
-                        }
-                      }
-                    },
-                    child: Stack(
-                      children: const [
-                        Center(
-                          child: SizedBox(
-                            height: 50,
-                            width: 50,
-                            child: CircularProgressIndicator(),
-                          ),
-                        ),
-                      ],
+              slivers: [
+                if (showRecents) ...[
+                  const SliverToBoxAdapter(
+                    child: SectionLabel("Recently used"),
+                  ),
+                  SliverGrid(
+                    gridDelegate: gridDelegate,
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) =>
+                          buildTile(recentGifs[index], index == 0),
+                      childCount: recentGifs.length,
                     ),
-                  );
-                }
-                final gif = gifs[index];
-
-                final image = CachedNetworkImage(
-                  imageUrl: gif,
-                  fit: BoxFit.contain,
-                  placeholder: (context, url) => placeholder,
-                );
-                Future<void> copyGif() async {
-                  final imageFile = await DefaultCacheManager()
-                      .getFileFromCache(gif)
-                      .then((s) async => await s?.file.readAsBytes());
-                  if (imageFile == null) {
-                    return;
-                  }
-                  // Chromium-based apps (Messenger in Brave, Caprine, Discord)
-                  // flatten clipboard image data into a still bitmap. Copying
-                  // the GIF as a file (text/uri-list) makes them upload the real
-                  // animated .gif instead, just like copying it in a file
-                  // manager. ~/Downloads is used so Flatpak browsers can read it.
-                  final gifFile = await saveGifForPaste(gif, imageFile);
-                  await ClipboardWriter.instance.write([
-                    DataWriterItem(suggestedName: basename(gifFile.path))
-                      ..add(Formats.fileUri(Uri.file(gifFile.path)))
-                  ]);
-                  SnackBar snackBar = SnackBar(
-                    content: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        SizedBox(width: 35, child: image),
-                        const SizedBox(width: 10),
-                        const Text("Copied to clipboard!"),
-                      ],
-                    ),
-                    behavior: SnackBarBehavior.floating,
-                    duration: const Duration(seconds: 2),
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(snackBar);
-                    final keys = RawKeyboard.instance.keysPressed;
-                    const controls = [
-                      LogicalKeyboardKey.control,
-                      LogicalKeyboardKey.controlLeft,
-                      LogicalKeyboardKey.controlRight,
-                    ];
-                    if (controls.none((element) => keys.contains(element))) {
-                      await pasteAndKeepOpen();
-                    }
-                  }
-                }
-
-                return CallbackShortcuts(
-                  bindings: {
-                    LogicalKeySet(LogicalKeyboardKey.escape): () {
-                      FocusScope.of(context).requestFocus(searchFocusNode);
-                    },
-                  },
-                  child: HookBuilder(builder: (context) {
-                    useEffect(() {
-                      focusNode.onKeyEvent = (node, event) {
-                        if (event.logicalKey == LogicalKeyboardKey.enter) {
-                          copyGif();
-                          return KeyEventResult.handled;
-                        }
-                        return KeyEventResult.ignored;
-                      };
-
-                      return () {
-                        focusNode.onKeyEvent = null;
-                      };
-                    }, [focusNode]);
-
-                    return InkWell(
-                      focusNode: index == 0 ? focusNode : useFocusNode(),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: copyGif,
-                      canRequestFocus: true,
-                      focusColor: Theme.of(context).colorScheme.secondary,
-                      child: Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: image,
-                      ),
-                    );
-                  }),
-                );
-              },
+                  ),
+                  const SliverToBoxAdapter(
+                    child: SectionLabel("Trending"),
+                  ),
+                ],
+                SliverGrid(
+                  gridDelegate: gridDelegate,
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) => index == gifs.length
+                        ? waypoint
+                        : buildTile(gifs[index], index == 0 && !showRecents),
+                    childCount: gifs.length + 1,
+                  ),
+                ),
+              ],
             ),
           ),
         SizedBox(

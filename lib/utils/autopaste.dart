@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flemozi/utils/platform.dart';
+import 'package:flemozi/utils/recents.dart';
 import 'package:window_manager/window_manager.dart';
 
 /// Emulates the Windows `Win+.` emoji-picker behaviour on Linux/Wayland:
@@ -14,6 +15,7 @@ import 'package:window_manager/window_manager.dart';
 Future<void> pasteAndKeepOpen() async {
   if (!kIsLinux) return;
 
+  freezeRecents();
   await windowManager.ungrabKeyboard();
   await windowManager.hide();
 
@@ -25,6 +27,7 @@ Future<void> pasteAndKeepOpen() async {
   await Future.delayed(const Duration(milliseconds: 60));
 
   await _reshow();
+  thawRecentsSoon();
 }
 
 int _focusDelayMs() {

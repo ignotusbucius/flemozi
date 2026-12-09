@@ -2,7 +2,9 @@ import 'package:collection/collection.dart';
 import 'package:flemozi/components/root/twemoji.dart';
 import 'package:flemozi/hooks/use_window_listeners.dart';
 import 'package:flemozi/intents/close_window.dart';
+import 'package:flemozi/components/ui/section_label.dart';
 import 'package:flemozi/utils/autopaste.dart';
+import 'package:flemozi/utils/recents.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -79,6 +81,18 @@ class Emoji extends HookWidget {
       [searchTerm.value],
     );
 
+    final recentEmojis = useMemoized(
+      () {
+        if (searchTerm.value.isNotEmpty) return <RatioEmojiType>[];
+        final byChar = {for (final e in filteredEmojis) e.emoji: e};
+        return displayedRecents(recentEmojisKey)
+            .map((c) => byChar[c])
+            .whereNotNull()
+            .toList();
+      },
+      [filteredEmojis],
+    );
+
     useWindowListeners(
       onWindowFocus: () {
         searchFocusNode.requestFocus();
@@ -88,6 +102,7 @@ class Emoji extends HookWidget {
     final copyEmoji =
         useCallback((RatioEmojiType emoji, FocusNode focusNode) async {
       focusNode.requestFocus();
+      await recordRecent(recentEmojisKey, emoji.emoji);
       await Clipboard.setData(
         ClipboardData(text: emoji.emoji),
       );
@@ -126,6 +141,64 @@ class Emoji extends HookWidget {
       }
     }, []);
 
+    Widget buildTile(RatioEmojiType emoji, bool first) {
+      return HookBuilder(builder: (context) {
+        final focusnodeUn = useFocusNode();
+        final focusNode = first ? firstEmojiFocusNode : focusnodeUn;
+        final tooltipKey = GlobalKey<TooltipState>();
+
+        useEffect(() {
+          focusNode.onKeyEvent = (node, event) {
+            if (event.logicalKey == LogicalKeyboardKey.enter) {
+              copyEmoji(emoji, focusNode);
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          };
+
+          return () {
+            focusNode.onKeyEvent = null;
+          };
+        }, [focusNode]);
+
+        return CallbackShortcuts(
+          bindings: {
+            LogicalKeySet(LogicalKeyboardKey.escape): () {
+              searchFocusNode.requestFocus();
+            },
+          },
+          child: Tooltip(
+            message: emoji.description,
+            key: tooltipKey,
+            triggerMode: TooltipTriggerMode.manual,
+            child: MaterialButton(
+              focusNode: focusNode,
+              padding: EdgeInsets.zero,
+              focusColor: Theme.of(context).colorScheme.primary,
+              highlightColor: Theme.of(context).colorScheme.primary,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(5),
+              ),
+              onPressed: () {
+                copyEmoji(emoji, focusNode);
+              },
+              child: Twemoji(
+                emoji: emoji.emoji,
+              ),
+            ),
+          ),
+        );
+      });
+    }
+
+    const gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 40,
+      childAspectRatio: 1,
+      crossAxisSpacing: 10,
+      mainAxisSpacing: 10,
+    );
+
     return Padding(
       padding: const EdgeInsets.all(8.0),
       child: Column(
@@ -153,66 +226,35 @@ class Emoji extends HookWidget {
           ),
           const SizedBox(height: 10),
           Expanded(
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 40,
-                childAspectRatio: 1,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              itemCount: filteredEmojis.length,
-              itemBuilder: (context, index) {
-                return HookBuilder(builder: (context) {
-                  final focusnodeUn = useFocusNode();
-                  final focusNode =
-                      index == 0 ? firstEmojiFocusNode : focusnodeUn;
-                  final emoji = filteredEmojis.elementAt(index);
-                  final tooltipKey = GlobalKey<TooltipState>();
-
-                  useEffect(() {
-                    focusNode.onKeyEvent = (node, event) {
-                      if (event.logicalKey == LogicalKeyboardKey.enter) {
-                        copyEmoji(emoji, focusNode);
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    };
-
-                    return () {
-                      focusNode.onKeyEvent = null;
-                    };
-                  }, [focusNode]);
-
-                  return CallbackShortcuts(
-                    bindings: {
-                      LogicalKeySet(LogicalKeyboardKey.escape): () {
-                        searchFocusNode.requestFocus();
-                      },
-                    },
-                    child: Tooltip(
-                      message: emoji.description,
-                      key: tooltipKey,
-                      triggerMode: TooltipTriggerMode.manual,
-                      child: MaterialButton(
-                        focusNode: focusNode,
-                        padding: EdgeInsets.zero,
-                        focusColor: Theme.of(context).colorScheme.primary,
-                        highlightColor: Theme.of(context).colorScheme.primary,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        onPressed: () {
-                          copyEmoji(emoji, focusNode);
-                        },
-                        child: Twemoji(
-                          emoji: emoji.emoji,
-                        ),
-                      ),
+            child: CustomScrollView(
+              slivers: [
+                if (recentEmojis.isNotEmpty) ...[
+                  const SliverToBoxAdapter(
+                    child: SectionLabel("Recently used"),
+                  ),
+                  SliverGrid(
+                    gridDelegate: gridDelegate,
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) =>
+                          buildTile(recentEmojis[index], index == 0),
+                      childCount: recentEmojis.length,
                     ),
-                  );
-                });
-              },
+                  ),
+                  const SliverToBoxAdapter(
+                    child: SectionLabel("All emojis"),
+                  ),
+                ],
+                SliverGrid(
+                  gridDelegate: gridDelegate,
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) => buildTile(
+                      filteredEmojis[index],
+                      index == 0 && recentEmojis.isEmpty,
+                    ),
+                    childCount: filteredEmojis.length,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
