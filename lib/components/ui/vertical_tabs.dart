@@ -25,13 +25,15 @@ class VerticalTabs extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, ref) {
     final theme = Theme.of(context);
-    final controllerHook = useTabController(initialLength: tabs.length);
-
-    final controller = this.controller ?? controllerHook;
-
+    // The provider is the single source of truth for the active tab. It used
+    // to be mirrored from a TabController, but Ctrl+Tab writes the provider
+    // directly, leaving the controller stale: clicking the tab the controller
+    // still pointed at was then a no-op (animateTo(sameIndex) notifies nobody).
     final activeIndex = ref.watch(tabsIndex);
 
     useEffect(() {
+      final controller = this.controller;
+      if (controller == null) return null;
       void listener() {
         ref.read(tabsIndex.notifier).state = controller.index;
       }
@@ -71,7 +73,8 @@ class VerticalTabs extends HookConsumerWidget {
                       height: 40,
                       child: MaterialButton(
                         onPressed: () {
-                          controller.animateTo(index);
+                          ref.read(tabsIndex.notifier).state = index;
+                          controller?.index = index;
                         },
                         elevation: 0,
                         shape: RoundedRectangleBorder(borderRadius: radius),
